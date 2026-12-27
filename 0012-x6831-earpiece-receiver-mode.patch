@@ -1,0 +1,44 @@
+diff --git a/sound/soc/mediatek/mt6768/mt6768-mt6358.c b/sound/soc/mediatek/mt6768/mt6768-mt6358.c
+index 291341e0d..8166c3e58 100644
+--- a/sound/soc/mediatek/mt6768/mt6768-mt6358.c
++++ b/sound/soc/mediatek/mt6768/mt6768-mt6358.c
+@@ -327,7 +327,29 @@ static int mt6768_mt6358_rcv_amp_event(struct snd_soc_dapm_widget *w,
+ #endif
+ // ALPS05007528 end
+ 
++#ifdef CONFIG_SND_SOC_AW87XXX
++/*
++ * X6831: the earpiece goes through the first AW87xxx amp. The stock HAL puts
++ * it in Receiver mode for calls, do it here so it follows the codec path.
++ */
++static int mt6768_mt6358_earpiece_amp_event(struct snd_soc_dapm_widget *w,
++					    struct snd_kcontrol *kcontrol,
++					    int event)
++{
++	int mode = SND_SOC_DAPM_EVENT_ON(event) ?
++		AW87XXX_RCV_MODE : AW87XXX_OFF_MODE;
++
++	pr_info("%s(), mode %s\n", __func__, aw87xxx_mode_function[mode]);
++	aw87xxx_set_profile(AW87XXX_LEFT_CHANNEL,
++			    (char *)aw87xxx_mode_function[mode]);
++	return 0;
++}
++#endif
++
+ static const struct snd_soc_dapm_widget mt6768_mt6358_widgets[] = {
++#ifdef CONFIG_SND_SOC_AW87XXX
++	SND_SOC_DAPM_SPK("Ext_Earpiece_Amp", mt6768_mt6358_earpiece_amp_event),
++#endif
+ 	SND_SOC_DAPM_SPK(EXT_SPK_AMP_W_NAME, mt6768_mt6358_spk_amp_event),
+ #if defined(CONFIG_SND_SOC_DSPK_LOL_HP)
+ 	SND_SOC_DAPM_SPK(EXT_RCV_AMP_W_NAME, mt6768_mt6358_rcv_amp_event), // ALPS05007528
+@@ -335,6 +357,9 @@ static const struct snd_soc_dapm_widget mt6768_mt6358_widgets[] = {
+ };
+ 
+ static const struct snd_soc_dapm_route mt6768_mt6358_routes[] = {
++#ifdef CONFIG_SND_SOC_AW87XXX
++	{"Ext_Earpiece_Amp", NULL, "Receiver"},
++#endif
+ 	{EXT_SPK_AMP_W_NAME, NULL, "LINEOUT L"},
+ #if defined(CONFIG_SND_SOC_DSPK_LOL_HP)
+ 	{EXT_RCV_AMP_W_NAME, NULL, "Receiver"}, // ALPS05007528
