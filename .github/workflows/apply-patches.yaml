@@ -1,0 +1,118 @@
+name: Apply Kernel Patches
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Target branch to apply patches on'
+        required: true
+        default: 'lineage-24.0'
+      mode:
+        description: 'apply-and-push (commit to branch) or dry-run (check only)'
+        required: true
+        default: 'dry-run'
+      patch_dir:
+        description: 'Patches directory (e.g. patches or patches/pre)'
+        required: true
+        default: 'patches'
+
+jobs:
+  apply-patches:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+
+      - name: Install patch tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git patch
+
+      - name: Apply .patch files
+        id: apply
+        run: |
+          set -euo pipefail
+          PATCH_DIR="${{ inputs.patch_dir }}"
+
+          if [ ! -d "$PATCH_DIR" ]; then
+            echo "Directory not found: $PATCH_DIR"
+            exit 1
+          fi
+
+          mapfile -t PATCHES < <(find "$PATCH_DIR" -maxdepth 2 -type f -name "*.patch" | sort)
+          if [ ${#PATCHES[@]} -eq 0 ]; then
+            echo "No .patch files found in $PATCH_DIR"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FAILED=0
+          APPLIED=0
+
+          for p in "${PATCHES[@]}"; do
+            echo "========================================"
+            echo "Processing: $p"
+            if git apply --reverse --check "$p" >/dev/null 2>&1; then
+              echo "SKIP: Already applied -> $p"
+            elif git apply --check "$p" >/dev/null 2>&1; then
+              git apply --index "$p"
+              echo "OK: Applied via git apply -> $p"
+              APPLIED=$((APPLIED + 1))
+            elif patch -p1 --dry-run --forward < "$p" > /tmp/patch_dry.log 2>&1; then
+              patch -p1 --forward < "$p" | tee -a /tmp/patch_apply.log
+              git add -A
+              echo "OK: Applied via patch -p1 -> $p"
+              APPLIED=$((APPLIED + 1))
+            else
+              echo "FAIL: Could not apply -> $p"
+              git apply --check "$p" 2>&1 || true
+              patch -p1 --dry-run --forward < "$p" 2>&1 || true
+              FAILED=1
+            fi
+          done
+
+          git status --short > /tmp/patch_status.txt
+          git diff --stat > /tmp/patch_diff_stat.txt || true
+          find . -name "*.rej" -o -name "*.orig" > /tmp/patch_rejects.txt || true
+
+          echo "Applied count: $APPLIED, Failed count: $FAILED"
+          if [ -s /tmp/patch_rejects.txt ]; then
+            echo "Found .rej/.orig files:"
+            cat /tmp/patch_rejects.txt
+            FAILED=1
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+            exit 1
+          fi
+
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit and push patched source
+        if: ${{ success() && inputs.mode == 'apply-and-push' && steps.apply.outputs.changed == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "patches: apply kernel patches from ${{ inputs.patch_dir }}"
+          git push origin "HEAD:${{ inputs.branch }}"
+
+      - name: Upload patch report & diff artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-apply-report-${{ github.run_number }}
+          path: |
+            /tmp/patch_*.txt
+            /tmp/patch_*.log
+            **/*.rej
+          if-no-files-found: ignore
